@@ -55,7 +55,27 @@ test('manual deployment remains develop-only and verification precedes upload',(
  assert(workflow.indexOf('node --test')<workflow.indexOf('public-artifact.cjs verify'));
  assert(workflow.indexOf('public-artifact.cjs verify')<workflow.indexOf('actions/upload-pages-artifact'));
  const deploy=workflow.slice(workflow.indexOf('\n  deploy:'));
- assert(deploy.includes('needs: verify'));assert(!/uses:\s*actions\/checkout|^\s*run:/m.test(deploy));
+ assert(deploy.includes('needs: verify'));
+ assert.deepEqual([...deploy.matchAll(/^\s*uses:\s*(\S+)/gm)].map(m=>m[1]),['actions/deploy-pages@v4']);
+ const marker='      - name: Confirm deployed archive retains the approved snapshot bytes\n';
+ const [deployment,archiveReadback,...extra]=deploy.split(marker);
+ assert(!extra.length);
+ assert(deployment.includes('uses: actions/deploy-pages@v4'));
+ assert(!/^\s*run:/m.test(deployment));
+ assert.equal(archiveReadback,`        if: inputs.profile == 'archive'
+        env:
+          ARCHIVE_SHA256: \${{ needs.verify.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          snapshot="$(mktemp)"
+          curl --fail --silent --show-error --max-time 20 --max-filesize 2000000 \\
+            "https://enziuh.github.io/Perfect-Pick-4.0/data/snapshot.json?pp4_archive=\${GITHUB_RUN_ID}" \\
+            --output "$snapshot"
+          printf '%s  %s\\n' "$ARCHIVE_SHA256" "$snapshot" | sha256sum --check
+`);
+ assert(workflow.includes('archive_sha256: ${{ steps.archive-live.outputs.snapshot_sha256 }}'));
+ assert(workflow.indexOf('snapshots/pages-archive.cjs live')<workflow.indexOf('actions/upload-pages-artifact'));
 });
 test('artifact seal rejects modifications even when content remains otherwise valid',()=>{
  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'pp-seal-test-'));

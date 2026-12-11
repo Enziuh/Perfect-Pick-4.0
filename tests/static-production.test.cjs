@@ -12,7 +12,15 @@ test('aggregate public allowlist rejects hidden fields, unknown aliases, bad ran
  for(const mutate of [f=>f.aggregateStandings[0].rows[0].prediction=42,f=>f.aggregateStandings[0].rows[0].selections=[],f=>f.aggregateStandings[0].rows[0].alias='PRIVATE_FAKE',f=>f.aggregateStandings[0].rows[0].rank=99,f=>f.aggregateStandings[0].rows[0].accuracyBasisPoints=99999,f=>f.payload.snapshot.weeks[8].picks=[],f=>f.retention.weeks.push(9),f=>f.unapproved='PRIVATE_FAKE']){const {file,now}=candidate();mutate(file);assert.throws(()=>production(file,now));}
 });
 test('production snapshot expires and full static artifact remains explicit with no network fallback',()=>{
- const {file,now}=candidate();assert.throws(()=>production(file,now+21600000));const wf=fs.readFileSync('.github/workflows/pages.yml','utf8');assert(wf.includes('options: [synthetic, api, static]'));assert(wf.indexOf('snapshots/pages-artifact.cjs verify')<wf.indexOf('actions/upload-pages-artifact'));assert(!wf.includes('schedule:'));
+ const {file,now}=candidate();
+ assert.throws(()=>production(file,now+21600000));
+ const wf=fs.readFileSync('.github/workflows/pages.yml','utf8');
+ assert(wf.includes('options: [synthetic, api, static, archive]'));
+ assert(wf.includes("if: inputs.profile == 'static'\n        run: node tools/snapshots/pages-artifact.cjs stage"));
+ assert(wf.includes("elif [ \"$PROFILE\" = \"static\" ]; then\n            node tools/snapshots/pages-artifact.cjs verify"));
+ assert(wf.includes("elif [ \"$PROFILE\" = \"archive\" ]; then\n            node tools/snapshots/pages-archive.cjs verify"));
+ assert(wf.indexOf('snapshots/pages-artifact.cjs verify')<wf.indexOf('actions/upload-pages-artifact'));
+ assert(!wf.includes('schedule:'));
  assert(fs.readFileSync('tools/snapshots/owner-publisher.cjs','utf8').includes('if(process.env.GITHUB_ACTIONS)'));assert(!fs.readFileSync('tools/snapshots/browser-client.cjs','utf8').includes('script.google.com'));
 });
 test('owner refresh is scheduled before expiry with CI margin and rejects an expired publication window',()=>{
