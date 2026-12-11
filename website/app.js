@@ -105,7 +105,6 @@
     setText('picksCloseTime', formatPacificDateTime_(closeAt));
     setText('firstGameLabel', data.firstGame || '—');
     setText('firstKickoffTime', kickoffAt ? `Kickoff: ${formatPacificDateTime_(kickoffAt)}` : '—');
-    setText('deadlineRuleLabel', prizeData?.scoringBasis==='ELIGIBLE_SUBMITTED_FINAL_PICKS' ? 'Normal Form deadline: one hour before opening kickoff.' : 'Official opening-game deadline.');
 
     const badge = $('formStatusBadge');
     if (badge) {
@@ -159,7 +158,7 @@
     renderFormControl_(prizes.formControl);
     const deadlinePolicy=['PP4_WEEK9_DEADLINE_V1','PP4_WEEK10_DEADLINE_V1'].includes(prizes.disclosurePolicy);
     document.querySelectorAll('[data-disclosure-deadline]').forEach(el=>el.hidden=!deadlinePolicy);document.querySelectorAll('[data-disclosure-legacy]').forEach(el=>el.hidden=deadlinePolicy);
-    if(liveView)setText('sourceStatusNote','Entries '+(prizes.formControl.reportedStatus||'UNKNOWN')+'. '+(deadlinePolicy?'Submitted picks appear after the official weekly deadline.':'Player picks appear only after verified closure.'));
+    if(liveView)setText('sourceStatusNote',prizes.staticFreshness?.historyOnly?'Live entry status is unavailable.':'Entries '+(prizes.formControl.reportedStatus||'UNKNOWN')+'. '+(deadlinePolicy?'Submitted picks appear after the official weekly deadline.':'Player picks appear only after verified closure.'));
 
     const periodLabel = prizes.currentPeriodName || prizes.currentPeriod || '—';
     setText('periodName', periodLabel);
@@ -364,16 +363,17 @@
     const views=new Map(recent.map((row,i)=>[row.week,preview.buildWeeklyPrize(row,recentWeeks[i])]));
     $('recentWeeks').innerHTML=recent.slice().reverse().map(w=>{
       const view=views.get(w.week);
-      return `<tr><td>W${w.week}</td><td>${money(view.pool)}</td><td>${w.finalized ? view.rollover>0 ? 'Rollover' : 'Results final' : 'Winner determined after all games are final'}</td><td>${view.winners.length?escapeHtml(view.winners.join(', ')):view.rollover>0?(view.estimateBasis?'Estimated rollover':'Rollover confirmed'):view.rollover===0?'No rollover':'Pending'}</td></tr>`;
+      return `<tr><td>W${w.week}</td><td>${money(view.pool)}</td><td>${w.dataUnavailable?'Unavailable':w.finalized ? view.rollover>0 ? 'Rollover' : 'Results final' : 'Winner determined after all games are final'}</td><td>${view.winners.length?escapeHtml(view.winners.join(', ')):view.rollover>0?(view.estimateBasis?'Estimated rollover':'Rollover confirmed'):view.rollover===0?'No rollover':w.dataUnavailable?'—':'Pending'}</td></tr>`;
     }).join('');
     const completed = currentWeek.results.filter(game => game.status === 'Final').length;
-    setText('overviewProgress', `Week ${prizes.activeWeek}: ${completed} of ${currentWeek.games.length} games FINAL. ${liveView ? 'Results refresh automatically; use Refresh results to check again.' : ownerView ? 'Validated private snapshot; not a live feed.' : 'Synthetic snapshot, not a live feed.'}`);
+    const historyOnly=prizes.staticFreshness?.historyOnly;
+    setText('overviewProgress', historyOnly?'Live scores are unavailable. Showing previously published results.':`Week ${prizes.activeWeek}: ${completed} of ${currentWeek.games.length} games FINAL. ${liveView ? 'Results refresh automatically; use Refresh results to check again.' : ownerView ? 'Validated private snapshot; not a live feed.' : 'Synthetic snapshot, not a live feed.'}`);
     const highlights = prizes.currentWeekStandings.slice(0,3);
     const leaders=highlights.length?prizes.currentWeekStandings:prizes.overallStandings;
     setText('overviewLeaders', leaders.length ? (highlights.length?'Current weekly leaders':'Season leaders · verified covered weeks') : 'Weekly leaders unavailable until entries explicitly close.');
     $('overviewLeaderCards').innerHTML=leaders.filter(p=>p.rank<=3).map(p=>`<article class="leader-card rank-${['','first','second','third'][p.rank]}"><span class="rank-badge">${p.rank}</span><div><strong>${escapeHtml(p.name)}</strong><small>${p.points} correct · ${formatAccuracy(p.points,p.completedGames)} accuracy</small></div></article>`).join('');
     const upcoming=currentWeek;
-    $('dashboardUpcoming').innerHTML=upcoming.games.filter(game=>preview.buildMatchView(upcoming,game,prizes.formControl).isFinal===false).slice(0,3).map(game=>gameCardHtml(preview.buildMatchView(upcoming,game,prizes.formControl))).join('')||'<p class="state-message">No upcoming games in the current week.</p>';
+    $('dashboardUpcoming').innerHTML=historyOnly?'<p class="state-message">Current schedule unavailable.</p>':upcoming.games.filter(game=>preview.buildMatchView(upcoming,game,prizes.formControl).isFinal===false).slice(0,3).map(game=>gameCardHtml(preview.buildMatchView(upcoming,game,prizes.formControl))).join('')||'<p class="state-message">No upcoming games in the current week.</p>';
 
     await renderDashboardGameResults(currentWeek);
     const period=prizes.periods.find(p=>p.periodKey===prizes.currentPeriod);
@@ -438,6 +438,7 @@
   }
 
   function pickPrivacyMessage(data) {
+    if(data.dataUnavailable)return `Week ${data.week} scores and picks are unavailable. Previously published weeks are still available.`;
     if(data.disclosureMode==='DEADLINE_PASSED')return `Week ${data.week}: the official deadline has passed; submitted picks are temporarily unavailable.`;
     if([9,10].includes(data.week)&&['PP4_WEEK9_DEADLINE_V1','PP4_WEEK10_DEADLINE_V1'].includes(prizeData?.disclosurePolicy))return `Week ${data.week} picks, predictions and voting stay private until the verified weekly deadline has passed and publication is confirmed.`;
     if (isOpenWeek(data)) return `Week ${data.week} is open. Picks, predictions and voting stay private until entries are officially closed.`;
@@ -449,7 +450,7 @@
     eligiblePickWeeks = weeks.filter(w=>publicPicks(w)&&(w.hasPlayers??w.standings?.length)).map(w=>w.week).sort((a,b)=>a-b);
     for (const id of ['weekSelect','weeklyWeekSelect']) for (const option of $(id).options) {
       const data=weeks.find(w=>w.week===Number(option.value));
-      if(data)option.textContent=`Week ${data.week} · ${publicPicks(data)?'Picks available':isOpenWeek(data)?'Open':'Private'}`;
+      if(data)option.textContent=`Week ${data.week} · ${data.dataUnavailable?'Unavailable':publicPicks(data)?'Picks available':isOpenWeek(data)?'Open':'Private'}`;
     }
     if(matchData)renderPickWeekHelp(matchData);
   }
@@ -903,7 +904,8 @@
       populateMonthlySelector(prizes.periods || [], prizes.periods.some(p=>p.periodKey===selected.month)?selected.month:prizes.currentPeriod);
       await renderActiveView();if(generation!==renderGeneration)return;
       const when = prizes.generatedAt ? new Date(prizes.generatedAt).toLocaleString() : '';
-      setStatus(`${sourceLabel} data loaded${when ? ` • ${when}` : ''}`, 'ok');
+      if(prizes.staticFreshness?.historyOnly)setStatus('Live updates unavailable. Showing published history.', 'warning');
+      else setStatus(`${sourceLabel} data loaded${when ? ` • ${when}` : ''}`, 'ok');
     } catch (err) {
       if(generation!==renderGeneration)return;
       setText('championHeading', 'Competition unavailable.');

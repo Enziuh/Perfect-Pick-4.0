@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'Reviewed synthetic, API rollback or sanitized static delivery'
+        description: 'Reviewed synthetic, API rollback, fresh static or exact archive delivery'
         type: choice
-        options: [synthetic, api, static]
+        options: [synthetic, api, static, archive]
         default: synthetic
 
 permissions: {}
@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      archive_sha256: ${{ steps.archive-live.outputs.snapshot_sha256 }}
     steps:
       - name: Checkout approved development content and history
         uses: actions/checkout@v4
@@ -33,10 +35,13 @@ jobs:
         with:
           node-version: '22'
       - name: Record Chrome runtime
+        if: inputs.profile != 'archive'
         run: /usr/bin/google-chrome --version
       - name: Build exact synthetic publication artifact
+        if: inputs.profile != 'archive'
         run: node tools/security/public-artifact.cjs stage
       - name: Required offline security and browser tests
+        if: inputs.profile != 'archive'
         env:
           CHROME_PATH: /usr/bin/google-chrome
         # Browser test files each launch Chrome; avoid competing startups on shared runners.
@@ -52,6 +57,9 @@ jobs:
       - name: Build approved public static profile
         if: inputs.profile == 'static'
         run: node tools/snapshots/pages-artifact.cjs stage
+      - name: Stage exact already-public archive for frontend-only delivery
+        if: inputs.profile == 'archive'
+        run: node tools/snapshots/pages-archive.cjs stage
       - name: Verify unchanged staged artifact immediately before upload
         env:
           PROFILE: ${{ inputs.profile }}
@@ -66,13 +74,19 @@ jobs:
             node tools/snapshots/pages-artifact.cjs verify
           elif [ "$PROFILE" = "synthetic" ]; then
             node tools/security/public-artifact.cjs verify
+          elif [ "$PROFILE" = "archive" ]; then
+            node tools/snapshots/pages-archive.cjs verify
           else
             exit 1
           fi
+      - name: Match archive digest to the currently served snapshot
+        if: inputs.profile == 'archive'
+        id: archive-live
+        run: node tools/snapshots/pages-archive.cjs live
       - name: Upload only verified publication artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./.preview-public
+          path: ${{ inputs.profile == 'archive' && './tmp/pages-archive' || './.preview-public' }}
 
   deploy:
     if: github.ref == 'refs/heads/develop'
@@ -88,3 +102,15 @@ jobs:
       - name: Deploy previously verified artifact without checkout or rebuild
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Confirm deployed archive retains the approved snapshot bytes
+        if: inputs.profile == 'archive'
+        env:
+          ARCHIVE_SHA256: ${{ needs.verify.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          snapshot="$(mktemp)"
+          curl --fail --silent --show-error --max-time 20 --max-filesize 2000000 \
+            "https://enziuh.github.io/Perfect-Pick-4.0/data/snapshot.json?pp4_archive=${GITHUB_RUN_ID}" \
+            --output "$snapshot"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$snapshot" | sha256sum --check

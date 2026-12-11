@@ -59,4 +59,43 @@ function validateRetained(file,now){
   model.expiresAt=expiry;model.prizes.staticFreshness={scoresAsOf:file.generatedAt,sourceObservedAt:file.generatedAt,scoreUpdatedAt:null,generatedAt:file.capturedAt,publishedAt:null,scoresValidUntil:file.scoreValidUntil,retentionPolicy:r.policyId};return model;
  }catch{fail();}
 }
-module.exports={create,validateRetained,restrict};
+// An expired live feed is never freshened or republished. Only the separately
+// authorized CLOSED record in the unchanged public artifact can be viewed here.
+function validatePublishedHistory(file,now){
+ if(file?.schema!=='PP4_STATIC_V2'||file.retention?.policyId!==CLOSED_POLICY.id||
+  !Number.isSafeInteger(now)||!(Date.parse(file.expiresAt)<=now)||
+  file.retention.validUntil!==null&&!(Date.parse(file.retention.validUntil)>now))fail();
+ const model=validateRetained(file,Date.parse(file.capturedAt));
+ const retained=new Set(file.retention.weeks);
+ if(!retained.size||file.payload.snapshot.weeks.some(w=>retained.has(w.week)
+  ? w.entry.status!=='CLOSED'||w.entry.authority!=='OFFICIAL'
+  : Object.hasOwn(w,'picks')||Object.hasOwn(w,'votes')))fail();
+
+ for(const week of model.weeks){
+  if(!retained.has(week.week)){
+   Object.assign(week,{dataUnavailable:true,entriesStatus:'UNKNOWN',visibility:'WITHHELD',games:[],results:[],standings:[],outcome:{finalized:false,perfectWinners:[]},tiebreak:{enabled:false,revealed:false}});
+   delete week.aggregateAvailable;
+   model.matchViews[week.week]={};
+   model.prizeViews[week.week]={pool:null,status:'Unavailable',winners:[],rollover:null};
+   continue;
+  }
+  for(const result of week.results.filter(game=>game.status!=='Final')){
+   Object.assign(result,{status:'Score unavailable',team1Score:'',team2Score:''});
+   Object.assign(model.matchViews[week.week][result.game],{status:result.status,scores:['','']});
+  }
+ }
+ const prizes=model.prizes;
+ for(const week of prizes.weekAvailability.filter(w=>!retained.has(w.week)))Object.assign(week,{dataUnavailable:true,entriesStatus:'UNKNOWN',visibility:'WITHHELD',hasPlayers:false});
+ for(const week of prizes.weekly.filter(w=>!retained.has(w.week)))Object.assign(week,{activePlayers:null,finalized:false,dataUnavailable:true});
+ const control=prizes.formControl;
+ Object.assign(control,{status:'UNKNOWN',reportedStatus:'UNKNOWN',firstGame:'',firstKickoff:'',picksClose:''});
+ if(!retained.has(prizes.activeWeek)){
+  prizes.currentWeekStandings=[];
+  prizes.currentWeeklyPot=null;
+ }
+ prizes.staticFreshness.historyOnly=true;
+ // This is the authorization limit of the history VIEW, not a live score expiry.
+ model.expiresAt=file.retention.validUntil===null?Infinity:Date.parse(file.retention.validUntil);
+ return model;
+}
+module.exports={create,validateRetained,validatePublishedHistory,restrict};
